@@ -2,6 +2,11 @@ blood/
 .DS_Store
 target/
 ir-macos-x64/
+ir-hello-macos-x64/
+ir-compiler-dev-macos-x64/
+hello-macos-x64/
 toolchain/
 hello/target/
+hello/.blood/
+hello/hello
 *.ll
