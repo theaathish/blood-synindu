@@ -1,0 +1,97 @@
+name: Emit macOS x64 compiler IR
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, intel-mac-bootstrap]
+
+permissions:
+  contents: read
+
+jobs:
+  emit:
+    name: Emit x86_64-apple-darwin IR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      BLOOD_SHA: "506c206d240171d3c4a573197f9533a481c4aa3e"
+      BLOOD_CPU: x86-64
+    steps:
+      - name: Free disk space
+        run: |
+          set -eux
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell \
+            /usr/local/lib/node_modules || true
+          df -h
+
+      - name: Checkout Blood
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: anomalyco/blood
+          ref: ${{ env.BLOOD_SHA }}
+          persist-credentials: false
+
+      - name: Download Linux seed compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          command -v jq
+          command -v clang
+          clang --version
+          .github/release/seed.sh linux-x86_64
+          export PATH="${RUNNER_TEMP}/seed:${PATH}"
+          blood --version
+
+      - name: Stage bootstrap workspace
+        run: |
+          set -euo pipefail
+          sh tools/stage-bootstrap-ws.sh "$RUNNER_TEMP/bootstrap-ws"
+          test -f "$RUNNER_TEMP/bootstrap-ws/package.blood"
+
+      - name: Emit macOS x64 compiler IR
+        run: |
+          set -euo pipefail
+          export PATH="${RUNNER_TEMP}/seed:${PATH}"
+          unset BLOOD_DB B2_DB B2_STD_STORE || true
+          export BLOOD_STD_STORE=0 BLOOD_OBJ_CACHE=0
+          WS="$RUNNER_TEMP/bootstrap-ws"
+          IR="$RUNNER_TEMP/macos-x64-ir"
+          rm -rf "$IR"
+          mkdir -p "$IR"
+
+          emit_with() {
+            compiler=$1
+            out=$2
+            (cd "$WS" && BLOOD_CACHE_DIR="$RUNNER_TEMP/emit-cache" "$compiler" build --emit-ir --target x86_64-apple-darwin blood.drive.main -o "$out")
+          }
+
+          if emit_with "$(command -v blood)" "$IR/blood"; then
+            echo "seed emitted macOS x64 IR"
+          else
+            echo "seed emit failed; rebuilding a Linux stage-1 compiler from this checkout"
+            rm -rf "$RUNNER_TEMP/stage1-store" "$IR"
+            mkdir -p "$IR"
+            (cd "$WS" && BLOOD_STD_STORE=0 BLOOD_OBJ_CACHE=0 blood --db "$RUNNER_TEMP/stage1-store" build blood.drive.main -o "$RUNNER_TEMP/blood-stage1")
+            "$RUNNER_TEMP/blood-stage1" --version
+            emit_with "$RUNNER_TEMP/blood-stage1" "$IR/blood"
+          fi
+
+          test -f "$IR/blood/MANIFEST.txt"
+          test -f "$IR/blood/bootstrap.sh"
+          grep -qx 'target: x86_64-apple-darwin' "$IR/blood/MANIFEST.txt"
+          shards=$(grep -cE '^[0-9]{4}-[^ ]+\.ll [0-9]' "$IR/blood/MANIFEST.txt" || true)
+          test "$shards" -gt 0
+          printf 'emitted %s IR shard(s)\n' "$shards"
+          cat "$IR/blood/MANIFEST.txt" | head -n 20
+          df -h
+
+      - name: Upload macOS x64 LLVM IR
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-x64-compiler-ir
+          path: ${{ runner.temp }}/macos-x64-ir
+          retention-days: 7
+          if-no-files-found: error

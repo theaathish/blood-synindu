@@ -1,0 +1,7 @@
+blood/
+.DS_Store
+target/
+ir-macos-x64/
+toolchain/
+hello/target/
+*.ll
